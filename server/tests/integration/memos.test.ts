@@ -149,11 +149,32 @@ describe('writes', () => {
         expect(forbidden.status).toBe(403);
         expect(forbidden.body.error).toMatch(/author/i);
 
+        mockedQuery.mockResolvedValueOnce(mockRows([memoRow({ status: 'draft' })]));
         const bad = await request(app).post('/api/memos/5/attachments').set(asUser(AUTHOR))
             .send({ name: 'virus.exe', mime: 'application/x-msdownload', data: pdf });
         expect(bad.status).toBe(400);
+
+        mockedQuery.mockResolvedValueOnce(mockRows([memoRow({ status: 'draft' })]));
         const empty = await request(app).post('/api/memos/5/attachments').set(asUser(AUTHOR)).send({});
         expect(empty.status).toBe(400);
+    });
+
+    it('POST attachments accepts the file in chunks: 202 while incomplete, 409 if a chunk is out of order', async () => {
+        const part = (seq: number, upload_id = 'u1') => request(app).post('/api/memos/5/attachments').set(asUser(AUTHOR))
+            .send({ name: 'budget.pdf', mime: 'application/pdf', upload_id, seq, total: 3, data: 'JVBERi0xLjQK' });
+
+        mockedQuery.mockResolvedValueOnce(mockRows([memoRow({ status: 'draft' })]));
+        const first = await part(0);
+        expect(first.status).toBe(202);
+        expect(first.body).toMatchObject({ received: 1, total: 3 });
+
+        mockedQuery.mockResolvedValueOnce(mockRows([memoRow({ status: 'draft' })]));
+        expect((await part(1)).status).toBe(202);
+
+        // La tranche 1 est renvoyee alors que la 2 est attendue : l'envoi est abandonne.
+        mockedQuery.mockResolvedValueOnce(mockRows([memoRow({ status: 'draft' })]));
+        const outOfOrder = await part(1);
+        expect(outOfOrder.status).toBe(409);
     });
 
     it('PATCH submit by someone other than the author is a 403', async () => {

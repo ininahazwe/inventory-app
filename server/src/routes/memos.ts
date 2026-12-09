@@ -614,6 +614,26 @@ router.get('/:id/steps/:stepId/signature', requireAuth, async (req: Request, res
 
 // ─── Pièces jointes ─────────────────────────────────────────────────────────
 // Corps JSON { name, mime, kind?, data } où data est le fichier en base64 (express.json, monté dans app.ts).
+//
+// Envoi en tranches : sur l'hébergement mutualisé, ModSecurity refuse avec un 403 sans
+// message tout corps de requête non multipart dépassant sa limite (128 Ko par défaut).
+// Le client découpe donc le base64 et envoie { upload_id, seq, total } ; les tranches
+// sont réassemblées ici, en mémoire, puis traitées comme un envoi en une fois.
+
+type PendingUpload = { parts: string[]; chars: number; at: number };
+const pendingUploads = new Map<string, PendingUpload>();
+const UPLOAD_TTL_MS = 10 * 60 * 1000;
+const MAX_UPLOAD_CHUNKS = 500;
+// 10 Mo de fichier font environ 13,4 Mo de base64 ; on garde une marge.
+const MAX_UPLOAD_CHARS = 15 * 1024 * 1024;
+
+function sweepPendingUploads() {
+    const now = Date.now();
+    for (const [key, up] of pendingUploads) {
+        if (now - up.at > UPLOAD_TTL_MS) pendingUploads.delete(key);
+    }
+}
+
 
 // POST /api/memos/:id/attachments — l'auteur, brouillon ou mémo retourné, révision courante
 router.post('/:id/attachments', requireAuth, async (req: Request, res: Response) => {
@@ -621,8 +641,7 @@ router.post('/:id/attachments', requireAuth, async (req: Request, res: Response)
         const user = (req as any).user;
         const id = parseId(req.params.id);
         const body = (req.body && typeof req.body === 'object') ? req.body : {};
-        const raw = typeof body.data === 'string' ? body.data.replace(/^data:[^,]*,/, '') : '';
-        const file = validateAttachment(body.name, body.mime, Buffer.from(raw, 'base64'));
+        const chunk = typeof body.data === 'string' ? body.data.replace(/^data:[^,]*,/, '') : '';
         const kind = ['budget', 'invoice', 'scan', 'other'].includes(String(body.kind)) ? String(body.kind) : 'other';
 
         const [rows] = await db.query('SELECT id, author_email, status, revision_no FROM memos WHERE id = ?', [id]);
@@ -634,6 +653,38 @@ router.post('/:id/attachments', requireAuth, async (req: Request, res: Response)
         if (!EDITABLE_STATUSES.includes(memo.status)) {
             throw new ConflictException('Attachments can only change while the memo is a draft or returned');
         }
+
+        // Réassemblage des tranches. Un envoi en une fois (total absent ou égal à 1)
+        // ne passe pas par la mémoire : il est traité tel quel.
+        const total = Math.floor(Number(body.total)) || 1;
+        let raw = chunk;
+        if (total > 1) {
+            sweepPendingUploads();
+            const uploadId = String(body.upload_id || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64);
+            const seq = Math.floor(Number(body.seq)) || 0;
+            if (!uploadId || total > MAX_UPLOAD_CHUNKS) throw new BusinessException('Malformed upload');
+            const key = `${id}:${String(user.email).toLowerCase()}:${uploadId}`;
+            const up = pendingUploads.get(key) || { parts: [], chars: 0, at: Date.now() };
+            if (seq !== up.parts.length) {
+                pendingUploads.delete(key);
+                throw new ConflictException('The upload was interrupted — please attach the file again');
+            }
+            up.parts.push(chunk);
+            up.chars += chunk.length;
+            up.at = Date.now();
+            if (up.chars > MAX_UPLOAD_CHARS) {
+                pendingUploads.delete(key);
+                throw new BusinessException('The file is too large');
+            }
+            if (up.parts.length < total) {
+                pendingUploads.set(key, up);
+                return res.status(202).json({ received: up.parts.length, total });
+            }
+            pendingUploads.delete(key);
+            raw = up.parts.join('');
+        }
+
+        const file = validateAttachment(body.name, body.mime, Buffer.from(raw, 'base64'));
         const [cnt] = await db.query('SELECT COUNT(*) AS n FROM memo_attachments WHERE memo_id = ? AND revision_no = ?', [id, memo.revision_no]);
         if (Number((cnt as any[])[0]?.n) >= MAX_ATTACHMENTS_PER_REVISION) {
             throw new BusinessException(`At most ${MAX_ATTACHMENTS_PER_REVISION} attachments per memo`);
