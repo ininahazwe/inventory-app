@@ -36,8 +36,9 @@ export function createApp() {
         credentials: true,
     }));
 
-    // Pièces jointes des mémos : le corps de la requête EST le fichier (10 Mo max).
-    app.post('/api/memos/:id/attachments', express.raw({ type: () => true, limit: '10mb' }));
+    // Pièces jointes des mémos : fichier (10 Mo max) encodé en base64 dans un corps JSON.
+    // Un corps binaire brut est refusé (403 sans message) par le pare-feu de l'hébergeur.
+    app.post('/api/memos/:id/attachments', express.json({ limit: '15mb' }));
 
     // 1 Mo : une signature (data URL PNG) dépasse la limite par défaut de 100 Ko.
     app.use(express.json({ limit: '1mb' }));

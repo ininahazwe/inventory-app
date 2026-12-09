@@ -141,6 +141,21 @@ describe('writes', () => {
         expect(res.body).toMatchObject({ id: 42, status: 'draft', template_id: 7 });
     });
 
+    it('POST attachments takes a JSON body (base64): 403 for non-authors, 400 for a bad file type', async () => {
+        const pdf = Buffer.from('%PDF-1.4\n%test').toString('base64');
+        mockedQuery.mockResolvedValueOnce(mockRows([memoRow({ status: 'draft' })]));
+        const forbidden = await request(app).post('/api/memos/5/attachments').set(asUser(MANAGER))
+            .send({ name: 'budget.pdf', mime: 'application/pdf', data: pdf });
+        expect(forbidden.status).toBe(403);
+        expect(forbidden.body.error).toMatch(/author/i);
+
+        const bad = await request(app).post('/api/memos/5/attachments').set(asUser(AUTHOR))
+            .send({ name: 'virus.exe', mime: 'application/x-msdownload', data: pdf });
+        expect(bad.status).toBe(400);
+        const empty = await request(app).post('/api/memos/5/attachments').set(asUser(AUTHOR)).send({});
+        expect(empty.status).toBe(400);
+    });
+
     it('PATCH submit by someone other than the author is a 403', async () => {
         mockedExecute.mockResolvedValueOnce(mockRows([memoRow({ status: 'draft' })]));
         const res = await request(app).patch('/api/memos/5/submit').set(asUser(MANAGER));

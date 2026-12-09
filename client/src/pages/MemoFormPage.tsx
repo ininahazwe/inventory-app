@@ -9,7 +9,7 @@ import Layout from '../Layout';
 import { usePermissions } from '../hooks/usePermissions';
 import { SkeletonDetail } from '../components/Skeleton';
 import SignaturePad from '../components/SignaturePad';
-import MemoAttachments from '../components/MemoAttachments';
+import MemoAttachments, { uploadMemoAttachment, ATTACHMENT_ACCEPT, MAX_ATTACHMENT_MB } from '../components/MemoAttachments';
 import { Spinner, MEMO_ANIMATIONS } from '../components/MemoSpinner';
 import { memosApi, SIGNATURE_REQUIRED, DEFAULT_CURRENCY, currencyOptions, type MemoMeta, type MemoFull, type MemoFields } from '../hooks/useMemos';
 import { todayDateString } from '../lib/dateHelpers';
@@ -93,6 +93,8 @@ export default function MemoFormPage() {
     manager_email: managerChoices.length > 1 && managerEmail ? managerEmail : null,
   });
 
+  const [pendingFile, setPendingFile] = useState<File | null>(null);
+
   const save = async (): Promise<number | null> => {
     if (!typeId) { setError('Pick a memo type.'); return null; }
     const target = memoId || existing?.id || null;   // déjà créé pendant cette session ? on met à jour
@@ -103,6 +105,18 @@ export default function MemoFormPage() {
     }
     const { data, error: e } = await memosApi.create(payload());
     if (e || !data) { setError(e || 'Could not save'); return null; }
+    if (pendingFile) {
+      const file = pendingFile;
+      setPendingFile(null);
+      const upErr = await uploadMemoAttachment(data.id, file);
+      if (upErr) {
+        // Le brouillon existe : on reste sur la page (les enregistrements suivants le mettent à jour) pour réessayer.
+        window.history.replaceState(null, '', `/memos/${data.id}/edit`);
+        setExisting(prev => prev || ({ id: data.id } as any));
+        setError(`The draft was saved, but the attachment could not be uploaded: ${upErr} You can attach it again below.`);
+        return null;
+      }
+    }
     return data.id;
   };
 
@@ -213,9 +227,17 @@ export default function MemoFormPage() {
             {currentId && existing && <MemoAttachments memoId={currentId} revisionNo={existing.revision_no || 1}
               attachments={existing.attachments || []} editable={!readOnly}
               required={!!type?.requires_attachment} onChanged={async () => { const { data } = await memosApi.get(currentId); if (data) setExisting(data); }} />}
-            {!currentId && type?.requires_attachment ? (
-              <p style={{ fontSize: 13, color: '#666', marginTop: 12 }}>📎 Save the draft first, then attach the supporting documents (required for this type).</p>
-            ) : null}
+            {!currentId && (
+              <div style={{ marginTop: 14, marginBottom: 6 }}>
+                <div style={{ fontSize: 13, color: '#666' }}>📎 Attachment {type?.requires_attachment ? '(required for this type)' : '(optional)'}</div>
+                <div style={{ marginTop: 8 }}>
+                  <input type="file" accept={ATTACHMENT_ACCEPT} disabled={busy} onChange={e => setPendingFile(e.target.files?.[0] || null)} />
+                  <div style={{ fontSize: 12, color: '#999', marginTop: 2 }}>
+                    PDF, image, Word, Excel or CSV — up to {MAX_ATTACHMENT_MB} MB. It is uploaded when you save the draft.
+                  </div>
+                </div>
+              </div>
+            )}
 
             {!readOnly && (
               <div style={{ display: 'flex', gap: 8, marginTop: 20, flexWrap: 'wrap' }}>

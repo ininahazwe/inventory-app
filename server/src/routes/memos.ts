@@ -613,17 +613,17 @@ router.get('/:id/steps/:stepId/signature', requireAuth, async (req: Request, res
 });
 
 // ─── Pièces jointes ─────────────────────────────────────────────────────────
-// Le corps de la requête est le fichier brut (express.raw, monté dans app.ts) ;
-// le nom voyage dans l'en-tête X-File-Name (encodé URI), le type dans Content-Type.
+// Corps JSON { name, mime, kind?, data } où data est le fichier en base64 (express.json, monté dans app.ts).
 
 // POST /api/memos/:id/attachments — l'auteur, brouillon ou mémo retourné, révision courante
 router.post('/:id/attachments', requireAuth, async (req: Request, res: Response) => {
     try {
         const user = (req as any).user;
         const id = parseId(req.params.id);
-        const file = validateAttachment(req.header('x-file-name'), req.header('content-type'), req.body);
-        const kind = ['budget', 'invoice', 'scan', 'other'].includes(String(req.header('x-attachment-kind')))
-            ? String(req.header('x-attachment-kind')) : 'other';
+        const body = (req.body && typeof req.body === 'object') ? req.body : {};
+        const raw = typeof body.data === 'string' ? body.data.replace(/^data:[^,]*,/, '') : '';
+        const file = validateAttachment(body.name, body.mime, Buffer.from(raw, 'base64'));
+        const kind = ['budget', 'invoice', 'scan', 'other'].includes(String(body.kind)) ? String(body.kind) : 'other';
 
         const [rows] = await db.query('SELECT id, author_email, status, revision_no FROM memos WHERE id = ?', [id]);
         const memo = (rows as any[])[0];

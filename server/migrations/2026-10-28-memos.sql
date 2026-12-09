@@ -270,7 +270,7 @@ INSERT IGNORE INTO `memo_positions` (`code`,`label`,`sort_order`) VALUES
     ('finance',  'Finance',  4);
 
 INSERT IGNORE INTO `memo_types` (`code`,`name`,`requires_amount`,`requires_project`,`requires_attachment`) VALUES
-    ('funds_request',    'Request for funds',    1, 0, 1),
+    ('funds_request',    'Request for funds',    1, 0, 0),
     ('authorisation',    'Authorisation',        0, 0, 0),
     ('information_note', 'Information note',     0, 0, 0);
 

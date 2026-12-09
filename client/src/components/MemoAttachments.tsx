@@ -1,7 +1,7 @@
 // src/components/MemoAttachments.tsx
 // Pièces jointes d'un mémo : liste, téléchargement authentifié et, pour l'auteur
-// d'un brouillon / mémo retourné, ajout et retrait. Le fichier part tel quel
-// (corps brut) ; le nom voyage dans X-File-Name.
+// d'un brouillon / mémo retourné, ajout et retrait. Le fichier part en base64
+// dans un corps JSON (un corps binaire brut est bloqué par le pare-feu de l'hébergeur).
 import React, { useRef, useState } from 'react';
 import { api, token } from '../lib/apiClient';
 import { fmtDate } from '../hooks/useMemos';
@@ -17,7 +17,33 @@ const MIME_BY_EXT: Record<string, string> = {
   xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
 };
 
+const toBase64 = (file: File) => new Promise<string>((resolve, reject) => {
+  const r = new FileReader();
+  r.onload = () => resolve(String(r.result).split(',')[1] || '');
+  r.onerror = () => reject(new Error('Could not read the file'));
+  r.readAsDataURL(file);
+});
+
 const size = (n: number) => (n > 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
+
+export const MAX_ATTACHMENT_MB = MAX_MB;
+export const ATTACHMENT_ACCEPT = ACCEPT;
+
+/** Envoie un fichier sur un mémo existant ; renvoie un message d'erreur, ou null si tout va bien. */
+export async function uploadMemoAttachment(memoId: number, file: File): Promise<string | null> {
+  if (file.size > MAX_MB * 1024 * 1024) return `This file is larger than ${MAX_MB} MB.`;
+  const ext = file.name.split('.').pop()?.toLowerCase() || '';
+  const mime = file.type || MIME_BY_EXT[ext] || '';
+  try {
+    const res = await fetch(`/api/memos/${memoId}/attachments`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token.get() || ''}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: file.name, mime, data: await toBase64(file) }),
+    });
+    if (!res.ok) return (await res.json().catch(() => null))?.error || `Error ${res.status}`;
+    return null;
+  } catch (e) { return e instanceof Error ? e.message : 'Network error'; }
+}
 
 export default function MemoAttachments({ memoId, revisionNo, attachments, editable, required, onChanged }: {
   memoId: number; revisionNo: number; attachments: Attachment[]; editable: boolean; required: boolean; onChanged: () => void | Promise<void>;
@@ -31,20 +57,9 @@ export default function MemoAttachments({ memoId, revisionNo, attachments, edita
 
   const upload = async (file: File | undefined) => {
     if (!file) return;
-    setError(null);
-    if (file.size > MAX_MB * 1024 * 1024) { setError(`This file is larger than ${MAX_MB} MB.`); return; }
-    const ext = file.name.split('.').pop()?.toLowerCase() || '';
-    const mime = file.type || MIME_BY_EXT[ext] || '';
-    setBusy(true);
-    try {
-      const res = await fetch(`/api/memos/${memoId}/attachments`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token.get() || ''}`, 'Content-Type': mime, 'X-File-Name': encodeURIComponent(file.name) },
-        body: file,
-      });
-      if (!res.ok) setError((await res.json().catch(() => null))?.error || `Error ${res.status}`);
-      else await onChanged();
-    } catch (e) { setError(e instanceof Error ? e.message : 'Network error'); }
+    setError(null); setBusy(true);
+    const e = await uploadMemoAttachment(memoId, file);
+    if (e) setError(e); else await onChanged();
     setBusy(false);
     if (input.current) input.current.value = '';
   };
@@ -71,7 +86,7 @@ export default function MemoAttachments({ memoId, revisionNo, attachments, edita
   return (
     <div style={{ marginTop: 14, marginBottom: 6 }}>
       <div style={{ fontSize: 13, color: '#666' }}>
-        📎 Attachments{required && editable ? ' (required for this type)' : ''}
+        📎 Attachments{editable ? (required ? ' (required for this type)' : ' (optional)') : ''}
       </div>
       {current.map(a => (
         <div key={a.id} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 0', borderBottom: '1px solid #f3f3f3', fontSize: 14 }}>
