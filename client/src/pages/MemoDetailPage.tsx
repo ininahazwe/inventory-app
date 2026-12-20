@@ -9,6 +9,7 @@ import { SkeletonDetail } from '../components/Skeleton';
 import SignaturePad from '../components/SignaturePad';
 import { token } from '../lib/apiClient';
 import MemoAttachments from '../components/MemoAttachments';
+import { BudgetTableView } from '../components/MemoBudgetTable';
 import { Spinner, MEMO_ANIMATIONS as ANIMATIONS } from '../components/MemoSpinner';
 import { MemoStatusBadge } from './MemosPage';
 import {
@@ -183,6 +184,9 @@ export default function MemoDetailPage() {
           </tbody></table>
           <hr style={{ border: 0, borderTop: '1px solid #ddd' }} />
           <div style={{ whiteSpace: 'pre-wrap', marginTop: 12 }}>{memo.body}</div>
+          <BudgetTableView currency={memo.currency}
+            lines={(memo.budget_lines || []).filter(l => l.revision_no === memo.revision_no)
+              .map(l => ({ description: l.description, quantity: String(l.quantity ?? ''), unit_cost: String(l.unit_cost ?? '') }))} />
         </div>
 
         <MemoAttachments memoId={memo.id} revisionNo={memo.revision_no} attachments={memo.attachments} editable={false} required={false} onChanged={reload} />

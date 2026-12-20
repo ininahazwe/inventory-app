@@ -38,9 +38,17 @@ export type PdfMemo = {
     activity_ref: string | null;
     release_reference: string | null;
     author_email: string;
+    budget?: PdfBudgetLine[];
 };
 
 export type PdfAttachment = { original_name: string; size_bytes: number; sha256: string };
+
+/** Une ligne du tableau budgétaire imprimé dans le corps du mémo. */
+export type PdfBudgetLine = { line_no: number; description: string; quantity: string | number; unit_cost: string | number };
+
+const lineTotal = (l: PdfBudgetLine) => Number(l.quantity || 0) * Number(l.unit_cost || 0);
+const money = (n: number) => n.toLocaleString('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const qty = (n: number) => (Number.isInteger(n) ? String(n) : String(Number(n.toFixed(3))));
 
 /** Empreinte du contenu rédigé : change dès qu'un champ imprimé change. */
 export function memoFingerprint(m: PdfMemo): string {
@@ -48,6 +56,7 @@ export function memoFingerprint(m: PdfMemo): string {
         m.reference, m.revision_no, m.to_label, m.from_label, String(m.memo_date || '').slice(0, 10),
         m.subject, m.body || '', m.amount == null ? null : Number(m.amount), m.currency,
         m.project_code, m.activity_ref,
+        (m.budget || []).map(l => [l.line_no, l.description, Number(l.quantity), Number(l.unit_cost)]),
     ]);
     return crypto.createHash('sha256').update(canonical).digest('hex');
 }
@@ -80,8 +89,9 @@ const NOT_FINAL: Record<string, string> = {
     returned: 'RETURNED FOR CHANGES - NOT VALID',
 };
 
-export function buildMemoPdf(input: { memo: PdfMemo; steps: PdfStep[]; attachments: PdfAttachment[]; generatedAt?: Date }): Promise<Buffer> {
+export function buildMemoPdf(input: { memo: PdfMemo; steps: PdfStep[]; attachments: PdfAttachment[]; budget?: PdfBudgetLine[]; generatedAt?: Date }): Promise<Buffer> {
     const { memo, steps, attachments } = input;
+    const budget = input.budget || memo.budget || [];
     const generatedAt = input.generatedAt || new Date();
 
     return new Promise((resolve, reject) => {
@@ -142,6 +152,55 @@ export function buildMemoPdf(input: { memo: PdfMemo; steps: PdfStep[]; attachmen
 
         // ── Corps ────────────────────────────────────────────────
         doc.font('Helvetica').fontSize(10.5).fillColor('#111827').text(printable(memo.body) || '', L, doc.y, { width: W, align: 'left', lineGap: 2 });
+
+        // ── Tableau budgétaire ───────────────────────────────────
+        if (budget.length) {
+            const cur = printable(memo.currency || '');
+            // Colonnes : description élastique, puis trois colonnes de chiffres alignées à droite.
+            const wQty = 56, wUnit = 92, wTot = 100;
+            const wDesc = W - wQty - wUnit - wTot;
+            const xQty = L + wDesc, xUnit = xQty + wQty, xTot = xUnit + wUnit;
+            const ROW_PAD = 5;
+
+            ensure(40 + (budget.length + 2) * 18);
+            doc.moveDown(1);
+            doc.font('Helvetica-Bold').fontSize(9).fillColor('#374151').text('BUDGET BREAKDOWN', L, doc.y);
+            doc.moveDown(0.4);
+
+            const head = [
+                ['Item description', L, wDesc, 'left' as const],
+                ['Quantity', xQty, wQty, 'right' as const],
+                [`Unit cost${cur ? ' (' + cur + ')' : ''}`, xUnit, wUnit, 'right' as const],
+                [`Total${cur ? ' (' + cur + ')' : ''}`, xTot, wTot, 'right' as const],
+            ];
+            let y = doc.y;
+            doc.rect(L, y, W, 18).fillColor('#f3f4f6').fill();
+            doc.font('Helvetica-Bold').fontSize(8.5).fillColor('#374151');
+            for (const [label, x, w, align] of head) doc.text(label as string, x as number, y + ROW_PAD, { width: w as number, align: align as any });
+            y += 18;
+
+            doc.font('Helvetica').fontSize(9.5).fillColor('#111827');
+            let grand = 0;
+            for (const l of budget) {
+                const desc = printable(l.description);
+                const h = Math.max(18, doc.heightOfString(desc, { width: wDesc - 8 }) + ROW_PAD * 2);
+                if (y + h > doc.page.height - doc.page.margins.bottom - 60) { doc.addPage(); y = doc.page.margins.top; }
+                const t = lineTotal(l);
+                grand += t;
+                doc.fillColor('#111827').text(desc, L, y + ROW_PAD, { width: wDesc - 8 });
+                doc.text(qty(Number(l.quantity || 0)), xQty, y + ROW_PAD, { width: wQty, align: 'right' });
+                doc.text(money(Number(l.unit_cost || 0)), xUnit, y + ROW_PAD, { width: wUnit, align: 'right' });
+                doc.text(money(t), xTot, y + ROW_PAD, { width: wTot, align: 'right' });
+                y += h;
+                doc.moveTo(L, y).lineTo(L + W, y).lineWidth(0.5).strokeColor('#e5e7eb').stroke();
+            }
+            doc.font('Helvetica-Bold').fontSize(9.5).fillColor('#111827')
+                .text('Total', L, y + ROW_PAD, { width: wDesc - 8 })
+                .text(money(grand), xTot, y + ROW_PAD, { width: wTot, align: 'right' });
+            y += 18;
+            doc.moveTo(L, y).lineTo(L + W, y).lineWidth(0.8).strokeColor('#9ca3af').stroke();
+            doc.y = y + 4;
+        }
 
         // ── Pièces jointes ───────────────────────────────────────
         if (attachments.length) {

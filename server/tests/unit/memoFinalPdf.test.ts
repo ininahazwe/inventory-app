@@ -29,6 +29,7 @@ describe('archiveFinalPdf', () => {
             .mockResolvedValueOnce(rows([released()]))      // mémo
             .mockResolvedValueOnce(rows([]))                // pas
             .mockResolvedValueOnce(rows([]))                // pièces
+            .mockResolvedValueOnce(rows([]))                // lignes de budget
             .mockResolvedValueOnce([{ affectedRows: 1 }, []]);   // UPDATE memos
 
         const r = await archiveFinalPdf(5);
@@ -39,7 +40,7 @@ describe('archiveFinalPdf', () => {
         expect(file.subarray(0, 5).toString()).toBe('%PDF-');
         expect(crypto.createHash('sha256').update(file).digest('hex')).toBe(r!.sha256);
 
-        const [updSql, updParams] = query.mock.calls[3];
+        const [updSql, updParams] = query.mock.calls[4];
         expect(updSql).toContain('pdf_path IS NULL');
         expect(updParams).toEqual([r!.relPath, r!.sha256, 5, 'released']);
         expect(execute.mock.calls[0][0]).toContain('INSERT INTO memo_events');
@@ -57,6 +58,7 @@ describe('archiveFinalPdf', () => {
     it('when another request archived first (UPDATE matches no row), it reports nothing and adds no event', async () => {
         query
             .mockResolvedValueOnce(rows([released()]))
+            .mockResolvedValueOnce(rows([]))
             .mockResolvedValueOnce(rows([]))
             .mockResolvedValueOnce(rows([]))
             .mockResolvedValueOnce([{ affectedRows: 0 }, []]);

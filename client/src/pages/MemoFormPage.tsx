@@ -10,6 +10,7 @@ import { usePermissions } from '../hooks/usePermissions';
 import { SkeletonDetail } from '../components/Skeleton';
 import SignaturePad from '../components/SignaturePad';
 import MemoAttachments, { uploadMemoAttachment, ATTACHMENT_ACCEPT, MAX_ATTACHMENT_MB } from '../components/MemoAttachments';
+import MemoBudgetTable, { type BudgetLine, emptyLine, filledLines, budgetTotal, MEMO_RECIPIENT } from '../components/MemoBudgetTable';
 import { Spinner, MEMO_ANIMATIONS } from '../components/MemoSpinner';
 import { memosApi, SIGNATURE_REQUIRED, DEFAULT_CURRENCY, currencyOptions, type MemoMeta, type MemoFull, type MemoFields } from '../hooks/useMemos';
 import { todayDateString } from '../lib/dateHelpers';
@@ -35,7 +36,6 @@ export default function MemoFormPage() {
 
   const [typeId, setTypeId] = useState<number | ''>('');
   const [templateId, setTemplateId] = useState<number | ''>('');
-  const [toLabel, setToLabel] = useState('');
   const [fromLabel, setFromLabel] = useState('');
   const [subject, setSubject] = useState('');
   const [body, setBody] = useState('');
@@ -44,6 +44,7 @@ export default function MemoFormPage() {
   const [currency, setCurrency] = useState<string>(DEFAULT_CURRENCY);
   const [projectId, setProjectId] = useState<number | ''>('');
   const [activityRef, setActivityRef] = useState('');
+  const [budget, setBudget] = useState<BudgetLine[]>([emptyLine()]);
 
   useEffect(() => {
     (async () => {
@@ -55,12 +56,16 @@ export default function MemoFormPage() {
         if (e2 || !data) { setError(e2 || 'Memo not found'); setLoading(false); return; }
         setExisting(data);
         setTypeId(data.type_id); setTemplateId(data.template_id || '');
-        setToLabel(data.to_label || ''); setFromLabel(data.from_label || '');
+        setFromLabel(data.from_label || '');
         setSubject(data.subject || ''); setBody(data.body || '');
         setMemoDate((data.memo_date || todayDateString()).slice(0, 10));
         setAmount(data.amount ? String(data.amount) : ''); setCurrency(data.currency || DEFAULT_CURRENCY);
         setProjectId(data.project_id || ''); setActivityRef(data.activity_ref || '');
         setManagerEmail(data.manager_email || '');
+        const rev = data.revision_no || 1;
+        const loaded = (data.budget_lines || []).filter(l => l.revision_no === rev)
+          .map(l => ({ description: l.description, quantity: String(l.quantity ?? ''), unit_cost: String(l.unit_cost ?? '') }));
+        setBudget(loaded.length ? loaded : [emptyLine()]);
       } else if (m.types[0]) {
         setTypeId(m.types[0].id);
       }
@@ -85,15 +90,28 @@ export default function MemoFormPage() {
   }, [template?.id, meta]); // eslint-disable-line
   const project = meta?.projects.find(p => p.id === projectId) || null;
 
+  // Un tableau budgétaire rempli fait foi : son total devient le montant demandé.
+  const budgetLines = filledLines(budget);
+  const effectiveAmount = budgetLines.length ? String(budgetTotal(budgetLines)) : amount;
+
   const payload = (): MemoFields => ({
     type_id: Number(typeId), template_id: template ? template.id : null,
-    to_label: toLabel, from_label: fromLabel, subject, body, memo_date: memoDate,
-    amount: type?.requires_amount && amount ? amount : null, currency: amount ? currency : null,
+    from_label: fromLabel, subject, body, memo_date: memoDate,
+    amount: type?.requires_amount && effectiveAmount ? effectiveAmount : null,
+    currency: effectiveAmount ? currency : null,
     project_id: projectId ? Number(projectId) : null, activity_ref: activityRef || null,
     manager_email: managerChoices.length > 1 && managerEmail ? managerEmail : null,
   });
 
   const [pendingFile, setPendingFile] = useState<File | null>(null);
+
+  /** Enregistre le tableau budgétaire d'un mémo ; renvoie un message d'erreur, ou null. */
+  const saveBudgetFor = async (id: number): Promise<string | null> => {
+    const { error: e } = await memosApi.saveBudget(id, budgetLines.map(l => ({
+      description: l.description.trim(), quantity: Number(l.quantity) || 0, unit_cost: Number(l.unit_cost) || 0,
+    })));
+    return e || null;
+  };
 
   const save = async (): Promise<number | null> => {
     if (!typeId) { setError('Pick a memo type.'); return null; }
@@ -101,10 +119,19 @@ export default function MemoFormPage() {
     if (target) {
       const { error: e } = await memosApi.update(target, payload());
       if (e) { setError(e); return null; }
+      const be = await saveBudgetFor(target);
+      if (be) { setError(be); return null; }
       return target;
     }
     const { data, error: e } = await memosApi.create(payload());
     if (e || !data) { setError(e || 'Could not save'); return null; }
+    const be = await saveBudgetFor(data.id);
+    if (be) {
+      window.history.replaceState(null, '', `/memos/${data.id}/edit`);
+      setExisting(prev => prev || ({ id: data.id } as any));
+      setError(`The draft was saved, but the budget table was not: ${be}`);
+      return null;
+    }
     if (pendingFile) {
       const file = pendingFile;
       setPendingFile(null);
@@ -194,7 +221,10 @@ export default function MemoFormPage() {
               </label>
             )}
             <div style={{ display: 'flex', gap: 10 }}>
-              <label style={{ ...label, flex: 1 }}>To<input style={field} value={toLabel} onChange={e => setToLabel(e.target.value)} placeholder="e.g. The Director" /></label>
+              <label style={{ ...label, flex: 1 }}>To
+                <input style={{ ...field, background: '#f6f5f4', color: '#555' }} value={MEMO_RECIPIENT} readOnly disabled />
+                <span style={{ fontSize: 12, color: '#999' }}>Every memo is addressed to the Executive Director.</span>
+              </label>
               <label style={{ ...label, flex: 1 }}>From<input style={field} value={fromLabel} onChange={e => setFromLabel(e.target.value)} placeholder="Your name and role" /></label>
             </div>
             <label style={label}>Date<input style={field} type="date" value={memoDate} onChange={e => setMemoDate(e.target.value)} /></label>
@@ -203,7 +233,16 @@ export default function MemoFormPage() {
               <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
                 {!!type?.requires_amount && (
                   <>
-                    <label style={{ ...label, flex: '2 1 120px' }}>Amount<input style={field} type="number" min="0" step="0.01" value={amount} onChange={e => setAmount(e.target.value)} /></label>
+                    <label style={{ ...label, flex: '2 1 120px' }}>Amount
+                      {budgetLines.length ? (
+                        <>
+                          <input style={{ ...field, background: '#f6f5f4', color: '#555' }} value={budgetTotal(budgetLines).toFixed(2)} readOnly disabled />
+                          <span style={{ fontSize: 12, color: '#999' }}>Total of the budget table below.</span>
+                        </>
+                      ) : (
+                        <input style={field} type="number" min="0" step="0.01" value={amount} onChange={e => setAmount(e.target.value)} />
+                      )}
+                    </label>
                     <label style={{ ...label, flex: '1 1 80px' }}>Currency
                       <select style={field} value={currency} onChange={e => setCurrency(e.target.value)}>
                         {currencyOptions(currency).map(c => <option key={c}>{c}</option>)}
@@ -223,6 +262,8 @@ export default function MemoFormPage() {
             <label style={label}>Body
               <textarea style={{ ...field, minHeight: 220, fontFamily: 'inherit' }} value={body} onChange={e => setBody(e.target.value)} />
             </label>
+
+            <MemoBudgetTable lines={budget} currency={currency} disabled={!!readOnly} onChange={setBudget} />
 
             {currentId && existing && <MemoAttachments memoId={currentId} revisionNo={existing.revision_no || 1}
               attachments={existing.attachments || []} editable={!readOnly}
@@ -254,12 +295,12 @@ export default function MemoFormPage() {
             <div style={{ background: '#fff', border: '1px solid #e5e5e5', borderRadius: 4, padding: 28, boxShadow: '0 1px 4px rgba(0,0,0,.06)', fontSize: 14 }}>
               <div style={{ textAlign: 'center', letterSpacing: 2, fontWeight: 700, marginBottom: 16 }}>MEMORANDUM</div>
               <table style={{ borderCollapse: 'collapse', width: '100%', marginBottom: 14 }}><tbody>
-                <tr><td style={{ width: 70, color: '#888', padding: '3px 0' }}>TO</td><td>{toLabel || '…'}</td></tr>
+                <tr><td style={{ width: 70, color: '#888', padding: '3px 0' }}>TO</td><td>{MEMO_RECIPIENT}</td></tr>
                 <tr><td style={{ color: '#888', padding: '3px 0' }}>FROM</td><td>{fromLabel || userInfo?.email || '…'}</td></tr>
                 <tr><td style={{ color: '#888', padding: '3px 0' }}>DATE</td><td>{memoDate ? new Date(memoDate + 'T12:00:00').toLocaleDateString('en-GB') : '…'}</td></tr>
                 <tr><td style={{ color: '#888', padding: '3px 0' }}>SUBJECT</td><td><strong>{subject || '…'}</strong></td></tr>
                 {project && <tr><td style={{ color: '#888', padding: '3px 0' }}>PROJECT</td><td>{project.code} · {project.title}</td></tr>}
-                {amount && type?.requires_amount ? <tr><td style={{ color: '#888', padding: '3px 0' }}>AMOUNT</td><td>{Number(amount).toLocaleString('en-GB')} {currency}</td></tr> : null}
+                {effectiveAmount && type?.requires_amount ? <tr><td style={{ color: '#888', padding: '3px 0' }}>AMOUNT</td><td>{Number(effectiveAmount).toLocaleString('en-GB')} {currency}</td></tr> : null}
               </tbody></table>
               <hr style={{ border: 0, borderTop: '1px solid #ddd' }} />
               <div style={{ whiteSpace: 'pre-wrap', minHeight: 120, marginTop: 12 }}>{body || <span style={{ color: '#bbb' }}>The memo text appears here.</span>}</div>

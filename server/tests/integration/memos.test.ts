@@ -102,6 +102,7 @@ describe('GET /api/memos/:id', () => {
             .mockResolvedValueOnce(mockRows([memoRow()]))                                  // memo
             .mockResolvedValueOnce(mockRows([stepRow(0, 'submit', 1, 'done', 'Agent'), stepRow(1, 'recommend', 2, 'active')]))
             .mockResolvedValueOnce(mockRows([]))                                           // attachments
+            .mockResolvedValueOnce(mockRows([]))                                           // budget
             .mockResolvedValueOnce(mockRows([{ id: 1, event_type: 'submitted' }]))         // events
             .mockResolvedValueOnce(mockRows([]));                                          // niveaux détenus
         const res = await request(app).get('/api/memos/5').set(asUser(AUTHOR));
@@ -114,6 +115,7 @@ describe('GET /api/memos/:id', () => {
         mockedQuery
             .mockResolvedValueOnce(mockRows([memoRow()]))
             .mockResolvedValueOnce(mockRows([stepRow(0, 'submit', 1, 'done', 'Agent'), stepRow(1, 'recommend', 2, 'active')]))
+            .mockResolvedValueOnce(mockRows([]))
             .mockResolvedValueOnce(mockRows([]))
             .mockResolvedValueOnce(mockRows([]))
             .mockResolvedValueOnce(mockRows([{ position_id: 2 }]));
@@ -175,6 +177,22 @@ describe('writes', () => {
         mockedQuery.mockResolvedValueOnce(mockRows([memoRow({ status: 'draft' })]));
         const outOfOrder = await part(1);
         expect(outOfOrder.status).toBe(409);
+    });
+
+    it('PUT budget stores the lines for the author and refuses anyone else', async () => {
+        const lines = [{ description: 'HP Type C charger', quantity: 1, unit_cost: 270 }];
+
+        mockedQuery.mockResolvedValueOnce(mockRows([memoRow({ status: 'draft' })]));
+        const forbidden = await request(app).put('/api/memos/5/budget').set(asUser(MANAGER)).send({ lines });
+        expect(forbidden.status).toBe(403);
+
+        mockedQuery.mockResolvedValueOnce(mockRows([memoRow({ status: 'in_review' })]));
+        const tooLate = await request(app).put('/api/memos/5/budget').set(asUser(AUTHOR)).send({ lines });
+        expect(tooLate.status).toBe(409);
+
+        const bad = await request(app).put('/api/memos/5/budget').set(asUser(AUTHOR))
+            .send({ lines: [{ description: '', quantity: 1, unit_cost: 2 }] });
+        expect(bad.status).toBe(400);
     });
 
     it('PATCH submit by someone other than the author is a 403', async () => {
@@ -286,12 +304,27 @@ describe('GET /api/memos/:id/pdf', () => {
         mockedQuery
             .mockResolvedValueOnce(mockRows([memoRow({ type_name: 'Request for funds', to_label: 'Director', from_label: 'Agent', memo_date: '2026-10-20' })]))
             .mockResolvedValueOnce(mockRows([{ ...stepRow(0, 'submit', 1, 'done', 'Agent'), acted_by_email: AUTHOR.email, image_path: null }, stepRow(1, 'recommend', 2, 'active')]))
-            .mockResolvedValueOnce(mockRows([]));
+            .mockResolvedValueOnce(mockRows([]))      // pièces jointes
+            .mockResolvedValueOnce(mockRows([]));     // lignes de budget
         const res = await request(app).get('/api/memos/5/pdf').set(asUser(AUTHOR)).buffer(true).parse(binary);
         expect(res.status).toBe(200);
         expect(res.headers['content-type']).toContain('application/pdf');
         expect(res.headers['content-disposition']).toContain('MFWA-MEMO-2026-0012.pdf');
         expect((res.body as Buffer).subarray(0, 5).toString()).toBe('%PDF-');
+    });
+
+    it('prints the budget table in the PDF', async () => {
+        mockedQuery
+            .mockResolvedValueOnce(mockRows([memoRow({ type_name: 'Request for funds', currency: 'GHS', memo_date: '2026-12-09' })]))
+            .mockResolvedValueOnce(mockRows([{ ...stepRow(0, 'submit', 1, 'done', 'Agent'), acted_by_email: AUTHOR.email, image_path: null }]))
+            .mockResolvedValueOnce(mockRows([]))
+            .mockResolvedValueOnce(mockRows([
+                { line_no: 1, description: 'HP Type C charger', quantity: 1, unit_cost: 270 },
+                { line_no: 2, description: 'Dell Type C charger', quantity: 1, unit_cost: 450 },
+            ]));
+        const res = await request(app).get('/api/memos/5/pdf').set(asUser(AUTHOR)).buffer(true).parse(binary);
+        expect(res.status).toBe(200);
+        expect((res.body as Buffer).length).toBeGreaterThan(1000);
     });
 });
 

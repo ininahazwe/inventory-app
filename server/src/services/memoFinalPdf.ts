@@ -41,7 +41,12 @@ export async function renderMemoPdf(memo: any): Promise<Buffer> {
         `SELECT original_name, size_bytes, sha256 FROM memo_attachments WHERE memo_id = ? AND revision_no = ? ORDER BY id`,
         [memo.id, memo.revision_no]
     );
-    return buildMemoPdf({ memo, steps, attachments: (attRows as any[]) || [] });
+    const [budgetRows] = await db.query(
+        `SELECT line_no, description, quantity, unit_cost FROM memo_budget_lines
+         WHERE memo_id = ? AND revision_no = ? ORDER BY line_no, id`,
+        [memo.id, memo.revision_no]
+    );
+    return buildMemoPdf({ memo, steps, attachments: (attRows as any[]) || [], budget: (budgetRows as any[]) || [] });
 }
 
 export const pdfFileName = (memo: any): string =>

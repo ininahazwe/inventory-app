@@ -240,7 +240,7 @@ export async function createMemoDraft(
             template.id,
             input.author_uid || null,
             input.author_email,
-            (input.to_label || '').trim(),
+            MEMO_RECIPIENT,
             (input.from_label || '').trim(),
             input.subject!.trim(),
             input.body || '',
@@ -267,7 +267,7 @@ export async function createMemoDraft(
 }
 
 const UPDATABLE_COLUMNS: Array<keyof MemoFields> = [
-    'to_label', 'from_label', 'subject', 'body', 'memo_date', 'amount', 'currency', 'project_id', 'activity_ref', 'manager_email',
+    'from_label', 'subject', 'body', 'memo_date', 'amount', 'currency', 'project_id', 'activity_ref', 'manager_email',
 ];
 
 /** Invariant 4 : seul l'auteur modifie, et seulement un brouillon ou un mémo retourné. */
@@ -317,11 +317,16 @@ export async function updateMemoDraft(
 // 2. Soumission (et re-soumission après un retour)
 // ═══════════════════════════════════════════════════════════════════════════
 
+/**
+ * Au MFWA, seul le directeur exécutif approuve un mémo : le destinataire n'est donc
+ * pas saisi par l'auteur, il est le même sur tous les mémos.
+ */
+export const MEMO_RECIPIENT = 'Executive Director';
+
 function assertSubmittable(memo: any, type: any): void {
     const missing: string[] = [];
     if (!(memo.subject || '').trim()) missing.push('subject');
     if (!(memo.body || '').trim()) missing.push('body');
-    if (!(memo.to_label || '').trim()) missing.push('to');
     if (!(memo.from_label || '').trim()) missing.push('from');
     if (type.requires_amount && !(Number(memo.amount) > 0)) missing.push('amount');
     if (type.requires_amount && !memo.currency) missing.push('currency');
@@ -547,6 +552,13 @@ export async function decideStep(
              SELECT memo_id, ?, kind, original_name, stored_path, mime_type, size_bytes, sha256,
                     uploaded_by_email, uploaded_at
              FROM memo_attachments WHERE memo_id = ? AND revision_no = ?`,
+            [nextRevision, memoId, memo.revision_no]
+        );
+        // Le détail budgétaire suit lui aussi : l'auteur corrige au lieu de ressaisir.
+        await tx.execute(
+            `INSERT INTO memo_budget_lines (memo_id, revision_no, line_no, description, quantity, unit_cost)
+             SELECT memo_id, ?, line_no, description, quantity, unit_cost
+             FROM memo_budget_lines WHERE memo_id = ? AND revision_no = ?`,
             [nextRevision, memoId, memo.revision_no]
         );
         await recordMemoEvent(tx, {

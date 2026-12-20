@@ -338,13 +338,14 @@ describe('decideStep', () => {
         expect(s.calls.some(c => /^\s*UPDATE/.test(c[0]))).toBe(false);
     });
 
-    it('returning bumps the revision, carries the attachments over and logs the event', async () => {
+    it('returning bumps the revision, carries attachments and budget over, and logs the event', async () => {
         const s = scriptedTx([
             ['FOR UPDATE', rows([inReview(2)])], ['FROM memo_steps s', rows(fullChain(2))],
             ['FROM memo_position_holders WHERE position_id', holder],
             ["UPDATE memo_steps SET status = 'returned'", ok()],
             ["UPDATE memos SET status = 'returned'", ok()],
             ['INSERT INTO memo_attachments', ok()],
+            ['INSERT INTO memo_budget_lines', ok()],
             ['INSERT INTO memo_events', ok()],
         ]);
         const r = await decideStep(s.tx, 5, DIRECTOR, 'return', 'Budget line missing');
@@ -352,7 +353,8 @@ describe('decideStep', () => {
         expect(r.newStatus).toBe('returned');
         expect(s.params(5)).toEqual([2, 5]);          // nouvelle révision, mémo 5
         expect(s.params(6)).toEqual([2, 5, 1]);       // pièces copiées de la révision 1 vers la 2
-        expect((s.calls[6][1] as any[])[3]).toBe('returned');
+        expect(s.params(7)).toEqual([2, 5, 1]);       // lignes de budget copiées de même
+        expect((s.calls[7][1] as any[])[3]).toBe('returned');
     });
 
     it('return and reject require a comment (400) — invariant 7', async () => {

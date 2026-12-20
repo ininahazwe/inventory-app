@@ -71,7 +71,6 @@ const optString = (v: unknown): string | undefined => (v === undefined || v === 
 /** Champs de contenu acceptés à la création et à la modification d'un brouillon. */
 function pickFields(body: any) {
     return {
-        to_label: optString(body.to_label),
         from_label: optString(body.from_label),
         subject: optString(body.subject),
         body: optString(body.body),
@@ -557,6 +556,11 @@ router.get('/:id', requireAuth, async (req: Request, res: Response) => {
              FROM memo_attachments WHERE memo_id = ? ORDER BY revision_no, id`,
             [id]
         );
+        const [budget] = await db.query(
+            `SELECT id, revision_no, line_no, description, quantity, unit_cost
+             FROM memo_budget_lines WHERE memo_id = ? ORDER BY revision_no, line_no, id`,
+            [id]
+        );
         const [events] = await db.query(
             `SELECT id, revision_no, step_no, event_type, from_status, to_status, actor_email, event_at, payload, notes
              FROM memo_events WHERE memo_id = ? ORDER BY event_at ASC, id ASC`,
@@ -574,6 +578,7 @@ router.get('/:id', requireAuth, async (req: Request, res: Response) => {
             ...memo,
             steps: steps || [],
             attachments: attachments || [],
+            budget_lines: budget || [],
             events: events || [],
             capabilities,
         });
@@ -609,6 +614,60 @@ router.get('/:id/steps/:stepId/signature', requireAuth, async (req: Request, res
         return res.send(png);
     } catch (err) {
         return fail(res, err, 'GET /memos/:id/steps/:stepId/signature');
+    }
+});
+
+// ─── Tableau budgétaire ─────────────────────────────────────────────────────
+// Le détail est saisi dans le mémo et imprimé dans le PDF : il remplace la pièce
+// jointe « budget » que l'on envoyait jusqu'ici. L'ensemble des lignes de la
+// révision courante est remplacé d'un coup, ce qui évite un état à moitié écrit.
+
+const MAX_BUDGET_LINES = 40;
+
+// PUT /api/memos/:id/budget — { lines: [{ description, quantity, unit_cost }] }
+router.put('/:id/budget', requireAuth, async (req: Request, res: Response) => {
+    try {
+        const user = (req as any).user;
+        const id = parseId(req.params.id);
+        const input = Array.isArray(req.body?.lines) ? req.body.lines : [];
+        if (input.length > MAX_BUDGET_LINES) {
+            throw new BusinessException(`At most ${MAX_BUDGET_LINES} budget lines per memo`);
+        }
+        const lines = input.map((l: any, i: number) => {
+            const description = String(l?.description ?? '').trim().slice(0, 255);
+            const quantity = Number(l?.quantity);
+            const unit_cost = Number(l?.unit_cost);
+            if (!description) throw new BusinessException(`Line ${i + 1}: the description is missing`);
+            if (!Number.isFinite(quantity) || quantity < 0) throw new BusinessException(`Line ${i + 1}: the quantity is not a number`);
+            if (!Number.isFinite(unit_cost) || unit_cost < 0) throw new BusinessException(`Line ${i + 1}: the unit cost is not a number`);
+            return { description, quantity, unit_cost };
+        });
+
+        const [rows] = await db.query('SELECT id, author_email, status, revision_no FROM memos WHERE id = ?', [id]);
+        const memo = (rows as any[])[0];
+        if (!memo) throw new NotFoundException('Memo not found');
+        if (String(memo.author_email).toLowerCase() !== String(user.email).toLowerCase()) {
+            return res.status(403).json({ error: 'Only the author can change the budget table' });
+        }
+        if (!EDITABLE_STATUSES.includes(memo.status)) {
+            throw new ConflictException('The budget table can only change while the memo is a draft or returned');
+        }
+
+        await db.transaction(async (tx) => {
+            await tx.execute('DELETE FROM memo_budget_lines WHERE memo_id = ? AND revision_no = ?', [id, memo.revision_no]);
+            for (let i = 0; i < lines.length; i++) {
+                await tx.execute(
+                    `INSERT INTO memo_budget_lines (memo_id, revision_no, line_no, description, quantity, unit_cost)
+                     VALUES (?, ?, ?, ?, ?, ?)`,
+                    [id, memo.revision_no, i + 1, lines[i].description, lines[i].quantity, lines[i].unit_cost]
+                );
+            }
+        });
+        const total = lines.reduce((sum: number, l: any) => sum + l.quantity * l.unit_cost, 0);
+        await logAudit(user.email, 'memo_budget_saved', 'memos', id, null, { lines: lines.length, total });
+        return res.json({ success: true, lines: lines.length, total });
+    } catch (err) {
+        return fail(res, err, 'PUT /memos/:id/budget');
     }
 });
 

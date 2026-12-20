@@ -96,10 +96,16 @@ export type MemoFull = MemoRow & {
   project_id: number | null; project_title: string | null; project_donor: string | null; release_reference: string | null;
   template_id: number | null; manager_email: string | null;
   steps: MemoStep[]; attachments: any[]; events: MemoEvent[]; capabilities: MemoCapabilities;
+  budget_lines: MemoBudgetLine[];
+};
+
+export type MemoBudgetLine = {
+  id: number; revision_no: number; line_no: number;
+  description: string; quantity: string | number; unit_cost: string | number;
 };
 
 export type MemoFields = {
-  type_id: number; template_id?: number | null; to_label: string; from_label: string;
+  type_id: number; template_id?: number | null; from_label: string;
   subject: string; body: string; memo_date: string; amount?: string | number | null;
   currency?: string | null; project_id?: number | null; activity_ref?: string | null; manager_email?: string | null;
 };
@@ -141,6 +147,8 @@ export const memosApi = {
   get: (id: number) => api.get<MemoFull>(`/memos/${id}`),
   create: (f: MemoFields) => api.post<{ id: number }>('/memos', f),
   update: (id: number, f: Partial<MemoFields>) => api.put<{ success: boolean }>(`/memos/${id}`, f),
+  saveBudget: (id: number, lines: Array<{ description: string; quantity: number; unit_cost: number }>) =>
+    api.put<{ success: boolean; lines: number; total: number }>(`/memos/${id}/budget`, { lines }),
   submit: (id: number) => api.patch<{ success: boolean; reference?: string }>(`/memos/${id}/submit`, {}),
   decide: (id: number, decision: 'approve' | 'return' | 'reject', comment?: string) =>
     api.patch<{ success: boolean; status: MemoStatus }>(`/memos/${id}/decision`, { decision, comment }),
